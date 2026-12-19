@@ -10,8 +10,10 @@ No account, no upload to us, no subscription. One command, Python standard libra
 ![A French Word document and the same document translated to English by lingoffice with a local 1.5B Ollama model: headings, table, footnotes and links in place](docs/before-after.png)
 
 *Left: a French government Word file ([source](tests/fixtures/SOURCES.md)). Right: `lingoffice fr.docx --to en
---provider ollama --model qwen2.5:1.5b`, offline on a laptop CPU. A 7B+ model translates better; the layout stays
-either way.*
+--provider ollama --model qwen2.5:1.5b`, offline on a laptop CPU (31/31 paragraphs, 9 min); both pages rendered to
+HTML for the picture. A 7B+ model translates better; the layout stays either way.*
+
+**Status:** Ollama tested; OpenAI/Anthropic/Gemini implemented, real-key test pending.
 
 > **Want a desktop app** (drag and drop, whole folders, a bilingual review file you can correct and apply back)?
 > **[Join the waitlist: 👍 this issue](https://github.com/ArvtekEarn/lingoffice/issues/1).**

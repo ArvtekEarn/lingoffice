@@ -50,6 +50,8 @@ class Group:
 
 
 MARK = re.compile(r'<(/?)g(\d+)>|<x(\d+)\s*/>|<br\s*/?>')
+# HTML a model invents ("available.</br></br>", qwen2.5:1.5b on 19 Dec 2026); removed unless the source has it
+STRAY = re.compile(r'</br\s*/?>|</?(?:p|b|i|u|em|strong|span|div|font)(?:\s[^<>]*)?/?>', re.I)
 
 
 class Para:
@@ -149,8 +151,13 @@ class Para:
         """True if the translation's markers can be applied exactly (possibly with reordered groups)."""
         return self._plan(out) is not None
 
+    def _clean(self, out):
+        src = self.text()
+        return STRAY.sub(lambda m: m.group(0) if m.group(0) in src else '', out)
+
     def _plan(self, out):
         """Return a list of (group_index, text) in output order, or None when markers are broken."""
+        out = self._clean(out)
         if self.unsafe:
             return [(0, out)]
         if not self.has_markers:
@@ -273,6 +280,7 @@ class Para:
 
         keep_spaces: give each group the leading/trailing whitespace of its source (models often drop the space
         before or after a tag: "Ceci est<g2>important</g2>et"). Off for languages written without spaces."""
+        out = self._clean(out)
         plan = self._plan(out)
         status = 'ok'
         if plan is None:

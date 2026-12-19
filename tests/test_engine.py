@@ -86,6 +86,21 @@ class Retries(Base):
         self.assertGreater(info['item_retries'], 0)
         self.assertEqual(info['short_flags'], 0)
 
+    def test_invented_html_removed(self):
+        class Html(fake.FakeTransport):
+            def __call__(self, url, headers, body):
+                r = super().__call__(url, headers, body)
+                txt = json.loads(r['choices'][0]['message']['content'].strip('`json\n'))
+                txt = {k: v + '</br></br>' if i % 2 else '<p>' + v + '</p>' for i, (k, v) in enumerate(txt.items())}
+                r['choices'][0]['message']['content'] = json.dumps(txt)
+                return r
+        out = os.path.join(self.tmp, 'o.docx')
+        core.translate_file(SYN, out, 'fr', self.prov(transport=Html()))
+        from helpers import para_texts
+        texts = ' '.join(t for _, _, t in para_texts(out))
+        for tag in ('</br>', '<p>', '</p>'):
+            self.assertNotIn(tag, texts)
+
 
 class Resume(Base):
     def test_interrupted_run_resumes(self):

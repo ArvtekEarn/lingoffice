@@ -6,11 +6,16 @@ on:
   workflow_dispatch:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Python 3.9 is not built for Ubuntu 26.04 (ubuntu-latest since Dec 2026): keep the 3.9 floor on 24.04.
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.9', '3.13']
+        include:
+          - python: '3.9'
+            os: ubuntu-24.04
+          - python: '3.13'
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

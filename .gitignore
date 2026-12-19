@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.lingoffice-partial.json
+/build/
+/dist/
+*.egg-info/
+samples/

@@ -1,0 +1,112 @@
+# lingoffice — translate Word, PowerPoint and Excel files, formatting kept
+
+[![tests](https://github.com/ArvtekEarn/lingoffice/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ArvtekEarn/lingoffice/actions/workflows/ci.yml)
+
+**Give it a `.docx`, `.pptx` or `.xlsx`, get the same file back in another language**: same styles, tables, headers,
+footers, footnotes, text boxes, speaker notes, links and formulas.
+**Your own key** (OpenAI, Anthropic, Gemini, OpenRouter, any OpenAI-compatible API) **or fully offline with Ollama.**
+No account, no upload to us, no subscription. One command, Python standard library only.
+
+![A French Word document and the same document translated to English by lingoffice with a local 1.5B Ollama model: headings, table, footnotes and links in place](docs/before-after.png)
+
+*Left: a French government Word file ([source](tests/fixtures/SOURCES.md)). Right: `lingoffice fr.docx --to en
+--provider ollama --model qwen2.5:1.5b`, offline on a laptop CPU. A 7B+ model translates better; the layout stays
+either way.*
+
+> **Want a desktop app** (drag and drop, whole folders, a bilingual review file you can correct and apply back)?
+> **[Join the waitlist: 👍 this issue](https://github.com/ArvtekEarn/lingoffice/issues/1).**
+
+## Install
+
+```
+pip install git+https://github.com/ArvtekEarn/lingoffice
+```
+
+Python 3.9+, no dependencies. (Not on PyPI yet.)
+
+## Use
+
+```
+lingoffice report.docx --to fr --provider ollama --model qwen2.5:7b   # offline, Ollama on localhost:11434, no key
+export OPENAI_API_KEY=...                                             # or ANTHROPIC_API_KEY / GEMINI_API_KEY
+lingoffice report.docx --to fr                                        # writes report.fr.docx
+lingoffice slides.pptx --to de --provider anthropic
+lingoffice budget.xlsx --to nl --provider gemini
+lingoffice notes.docx --to en --provider openai-compatible --base-url https://openrouter.ai/api/v1 --model ...
+lingoffice report.docx --to fr --dry-run                              # size and cost estimate, no call made
+```
+
+## Provider status
+
+| Provider | Status |
+|---|---|
+| **Ollama** (local, offline) | **Tested** with real runs (qwen2.5 1.5B: 31/31 paragraphs of a French Word file, output opens in LibreOffice) |
+| OpenAI, Anthropic, Google Gemini | Implemented and unit-tested against the documented API shapes; **real-key test pending** |
+| OpenAI-compatible (OpenRouter, Mistral, LM Studio, llama.cpp server) | Same code path as Ollama; real test pending per service |
+
+If you run it with one of the "pending" providers, an issue saying "worked / didn't" helps a lot.
+
+## What it translates
+
+- **Word:** body, tables, headers, footers, footnotes, endnotes, text boxes.
+- **PowerPoint:** slides, tables, grouped shapes, speaker notes.
+- **Excel:** cell text (rich text kept). Numbers, formulas, cached results and sheet names are never touched.
+- **Left as they are:** field codes (page numbers, TOC: press F9 in Word to refresh), numbers-only text, deleted
+  tracked changes, comments, charts and SmartArt, PDF (convert to .docx first).
+
+## How the formatting survives
+
+Word splits text into many "runs" (spell-check, revisions). lingoffice merges runs that look the same, so most
+paragraphs go to the model as plain text. Only a paragraph that really mixes formats (a bold word, a link inside a
+sentence) gets light markers `<g1>…</g1>`; footnote marks, pictures and fields become `<x1/>`. If the model breaks the
+markers, that paragraph is asked again alone; if it is still broken, the translated paragraph takes the formatting of
+its first part. **Text is never lost**, and everything that is not text is written back byte for byte.
+
+- Batches by size (4,000 characters per request), identical paragraphs sent once.
+- Retries with backoff on rate limits and network errors; **resume**: run the same command again after a stop.
+- **Glossary:** `--glossary terms.txt`, one `term=translation` per line; `term=` keeps a term untranslated.
+- **Cost first:** `--dry-run` prints characters, requests and an estimated cost per provider; after a run, the real
+  token count and cost.
+- Keys are read from environment variables only, never from files, never stored.
+
+## Options
+
+```
+--to LANG            target language: fr, de, nl, en-gb, pt-br... or a name
+--from LANG          source language (default: auto-detect)
+--provider P         openai (default) | anthropic | gemini | ollama | openai-compatible
+--model M            default: gpt-6.1-terra, claude-haiku-5-5, gemini-3.5-flash-lite, qwen2.5:7b (ollama)
+--base-url URL       for openai-compatible (or a non-default Ollama address)
+--key-env NAME       environment variable holding the key
+--out FILE           default: input name + .LANG
+--glossary FILE      term=translation per line
+--batch-chars N      characters per request (default 4000)
+--min-interval S     seconds between requests (free tiers with a rate limit)
+--timeout S          seconds to wait for one answer (default 300; raise for slow local models)
+--report FILE        run statistics as JSON
+--dry-run            estimate only
+```
+
+Exit codes: 0 done, 2 error (bad file, missing key, provider refused), 3 finished with some paragraphs left
+untranslated (run again to retry them), 130 interrupted (run again to resume).
+
+## Local models
+
+Small local models (1–3B) translate roughly and break inline formatting more often (lingoffice then keeps the text
+and simplifies the formatting of that paragraph). 7B or bigger is a good start (qwen2.5:7b, llama3.1:8b, mistral).
+
+## Tests
+
+```
+python -m unittest discover -s tests
+```
+
+No key, no network except one 3.4 MB open-licence test file. A fake backend answers like the real APIs (ROT13
+instead of a translation, so every character can be checked). Round trip on real open-licence files (FR/DE/IT/NL
+Word, EN PowerPoint, DE Excel) and synthetic files: every formatting node count unchanged, every other part
+byte-identical, and LibreOffice opens every output (if installed; CI installs it). A fuzz test damages the markers the
+way small models do on 60–80 % of answers.
+
+## Licence
+
+MIT © 2026 ArvtekEarn. Test files: see [tests/fixtures/SOURCES.md](tests/fixtures/SOURCES.md) (open licences).

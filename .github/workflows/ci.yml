@@ -1,0 +1,28 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install LibreOffice (checks that every output opens)
+        if: matrix.python == '3.13'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-impress libreoffice-calc
+      - name: Offline tests (fake backend, no key)
+        run: python -m unittest discover -s tests -v
+      - name: Install and run the CLI
+        run: |
+          pip install .
+          lingoffice --version
+          lingoffice tests/fixtures/real/fr.docx --to en --dry-run

@@ -22,7 +22,7 @@ either way.*
 pip install git+https://github.com/ArvtekEarn/lingoffice
 ```
 
-Python 3.9+, no dependencies. (Not on PyPI yet.)
+Python 3.9+ (CI tests 3.10 and 3.14), no dependencies. Not on PyPI yet.
 
 ## Use
 

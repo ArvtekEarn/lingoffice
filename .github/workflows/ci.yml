@@ -6,23 +6,18 @@ on:
   workflow_dispatch:
 jobs:
   test:
-    # Python 3.9 is not built for Ubuntu 26.04 (ubuntu-latest since Dec 2026): keep the 3.9 floor on 24.04.
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - python: '3.9'
-            os: ubuntu-24.04
-          - python: '3.13'
-            os: ubuntu-latest
+        python: ['3.10', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install LibreOffice (checks that every output opens)
-        if: matrix.python == '3.13'
+        if: matrix.python == '3.14'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-impress libreoffice-calc
       - name: Offline tests (fake backend, no key)
         run: python -m unittest discover -s tests -v

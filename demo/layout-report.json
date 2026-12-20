@@ -1,0 +1,192 @@
+{
+ "file": "deck.de.pptx",
+ "vision_model": "nvidia/Nemotron-3.5-Super-VL",
+ "text_model": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+ "checks": [
+  {
+   "round": 0,
+   "overflow": 5,
+   "cut": 0,
+   "untranslated": 1,
+   "other": 0,
+   "total": 6,
+   "issues": [
+    {
+     "page": 1,
+     "kind": "overflow",
+     "text_snippet": "Jährliche Mitgliederversammlung, Frühjahr"
+    },
+    {
+     "page": 2,
+     "kind": "overflow",
+     "text_snippet": "Stunden ehrenamtlicher Arbeit"
+    },
+    {
+     "page": 2,
+     "kind": "untranslated",
+     "text_snippet": "New members"
+    },
+    {
+     "page": 4,
+     "kind": "overflow",
+     "text_snippet": "Online einen Termin für die"
+    },
+    {
+     "page": 4,
+     "kind": "overflow",
+     "text_snippet": "Werden Sie Teil des ehrenamtlichen"
+    },
+    {
+     "page": 5,
+     "kind": "overflow",
+     "text_snippet": "Haben Sie Fragen? Sprechen Sie"
+    }
+   ]
+  },
+  {
+   "round": 1,
+   "overflow": 0,
+   "cut": 0,
+   "untranslated": 0,
+   "other": 0,
+   "total": 0,
+   "issues": []
+  }
+ ],
+ "rewrites": [
+  {
+   "round": 1,
+   "page": 1,
+   "part": "ppt/slides/slide1.xml",
+   "box": 1,
+   "kind": "overflow",
+   "snippet": "Jährliche Mitgliederversammlung, Frühjahr",
+   "budget": 37,
+   "budget_from": "geometry",
+   "chars_before": 46,
+   "chars_after": 26,
+   "paragraphs_changed": 1,
+   "before": "Jährliche Mitgliederversammlung, Frühjahr 2027",
+   "after": "Mitgliederversammlung 2027"
+  },
+  {
+   "round": 1,
+   "page": 2,
+   "part": "ppt/slides/slide2.xml",
+   "box": 4,
+   "kind": "overflow",
+   "snippet": "Stunden ehrenamtlicher Arbeit",
+   "budget": 20,
+   "budget_from": "geometry",
+   "chars_before": 29,
+   "chars_after": 16,
+   "paragraphs_changed": 1,
+   "before": "Stunden ehrenamtlicher Arbeit",
+   "after": "Ehrenamtsstunden"
+  },
+  {
+   "round": 1,
+   "page": 2,
+   "part": "ppt/slides/slide2.xml",
+   "box": 6,
+   "kind": "untranslated",
+   "snippet": "New members",
+   "budget": null,
+   "budget_from": "n/a",
+   "chars_before": 11,
+   "chars_after": 15,
+   "paragraphs_changed": 1,
+   "before": "New members",
+   "after": "Neue Mitglieder"
+  },
+  {
+   "round": 1,
+   "page": 4,
+   "part": "ppt/slides/slide4.xml",
+   "box": 1,
+   "kind": "overflow",
+   "snippet": "Online einen Termin für die",
+   "budget": 31,
+   "budget_from": "geometry",
+   "chars_before": 53,
+   "chars_after": 29,
+   "paragraphs_changed": 1,
+   "before": "Online einen Termin für die Reparaturwerkstatt buchen",
+   "after": "Reparaturtermin online buchen"
+  },
+  {
+   "round": 1,
+   "page": 4,
+   "part": "ppt/slides/slide4.xml",
+   "box": 2,
+   "kind": "overflow",
+   "snippet": "Werden Sie Teil des ehrenamtlichen",
+   "budget": 31,
+   "budget_from": "geometry",
+   "chars_before": 48,
+   "chars_after": 27,
+   "paragraphs_changed": 1,
+   "before": "Werden Sie Teil des ehrenamtlichen Samstagsteams",
+   "after": "Ins Samstagsteam einsteigen"
+  },
+  {
+   "round": 1,
+   "page": 5,
+   "part": "ppt/slides/slide5.xml",
+   "box": 1,
+   "kind": "overflow",
+   "snippet": "Haben Sie Fragen? Sprechen Sie",
+   "budget": 43,
+   "budget_from": "geometry",
+   "chars_before": 90,
+   "chars_after": 30,
+   "paragraphs_changed": 1,
+   "before": "Haben Sie Fragen? Sprechen Sie nach der Versammlung gerne jedes Mitglied des Vorstands an.",
+   "after": "Fragen? Gerne an den Vorstand."
+  }
+ ],
+ "unmapped": [],
+ "unreadable_replies": 0,
+ "rounds_run": 1,
+ "pages": {
+  "original": 5,
+  "translation": 5
+ },
+ "before": {
+  "overflow": 5,
+  "cut": 0,
+  "untranslated": 1,
+  "other": 0,
+  "total": 6
+ },
+ "after": {
+  "overflow": 0,
+  "cut": 0,
+  "untranslated": 0,
+  "other": 0,
+  "total": 0
+ },
+ "images": {
+  "original": [
+   "original-1.png",
+   "original-2.png",
+   "original-3.png",
+   "original-4.png",
+   "original-5.png"
+  ],
+  "before": [
+   "before-1.png",
+   "before-2.png",
+   "before-3.png",
+   "before-4.png",
+   "before-5.png"
+  ],
+  "after": [
+   "after-1.png",
+   "after-2.png",
+   "after-3.png",
+   "after-4.png",
+   "after-5.png"
+  ]
+ }
+}

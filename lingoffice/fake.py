@@ -97,3 +97,62 @@ class FakeTransport:
             return {'candidates': [{'content': {'parts': [{'text': text}]}}],
                     'usageMetadata': {'promptTokenCount': n_in, 'candidatesTokenCount': n_out}}
         return {'choices': [{'message': {'content': text}}], 'usage': {'prompt_tokens': n_in, 'completion_tokens': n_out}}
+
+
+def fake_shorten(text, limit):
+    """Cut plain text to at most `limit` characters at a word boundary (markers kept only if the text has none)."""
+    if MARK.search(text):
+        plain = MARK.sub('', text)
+    else:
+        plain = text
+    if len(plain) <= limit:
+        return plain
+    cut = plain[:limit].rsplit(' ', 1)[0] if ' ' in plain[:limit] else plain[:limit]
+    return cut.rstrip(' ,;:-')
+
+
+class FakeLayoutTransport:
+    """Offline stand-in for a vision model plus a text model, for --check-layout tests and the demo.
+
+    answers(check, page) -> the vision model's raw reply text for that page in that check (check 0 = before any
+    repair, 1 = after round 1, ...). Text requests: shortening requests are answered by cutting each value to its
+    limit (or by `shorten(value, limit)`); translation requests by FakeTransport (ROT13) or by `translate`.
+    """
+
+    def __init__(self, answers, shorten=None, translate=None):
+        self.answers = answers
+        self.shorten = shorten or fake_shorten
+        self.text = FakeTransport()
+        self.translate = translate
+        self.calls = []
+        self.vision_calls = []  # (check, page, number of images)
+        self.text_calls = []    # 'shorten' | 'translate'
+        self.check = -1
+
+    def __call__(self, url, headers, body):
+        self.calls.append((url, dict(headers), body))
+        if body is None:
+            return self.text(url, headers, body)
+        user = body['messages'][1]['content']
+        system = body['messages'][0]['content']
+        if isinstance(user, list):  # image request
+            page = int(re.search(r'Page (\d+)', user[0]['text']).group(1))
+            if page == 1:
+                self.check += 1
+            n_img = sum(1 for c in user if c.get('type') == 'image_url')
+            self.vision_calls.append((self.check, page, n_img))
+            reply = self.answers(self.check, page)
+            return {'choices': [{'message': {'content': reply}}], 'usage': {'prompt_tokens': 1000, 'completion_tokens': 50}}
+        items = json.loads(user)
+        if 'Limits:' in system:
+            self.text_calls.append('shorten')
+            limits = {m.group(1): int(m.group(2)) for m in re.finditer(r'- "(\w+)": at most (\d+) characters', system)}
+            out = {k: self.shorten(v, limits.get(k, len(v))) for k, v in items.items()}
+        else:
+            self.text_calls.append('translate')
+            if self.translate is None:
+                return self.text(url, headers, body)
+            out = {k: self.translate(v) for k, v in items.items()}
+        text = json.dumps(out, ensure_ascii=False)
+        return {'choices': [{'message': {'content': text}}], 'usage': {'prompt_tokens': len(user) // 4,
+                                                                     'completion_tokens': len(text) // 4}}

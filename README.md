@@ -64,6 +64,39 @@ between regions without notice; only a dedicated endpoint guarantees where reque
 ([docs](https://docs.tokenfactory.nebius.com/public-serverless)). Model ids change: Nebius retires serverless models
 every few months, so check `--list-models` and pass `--model`.
 
+## Layout check (`--check-layout`, .pptx and .docx)
+
+German and French run 15–30 % longer than English, so translated slides overflow their boxes. With `--check-layout`,
+after translating, lingoffice:
+
+1. renders the original and the translation to images with **LibreOffice** (headless) and `pdftoppm` (poppler;
+   PyMuPDF works too);
+2. sends each pair of pages or slides to a vision model (default on Nebius: `nvidia/Nemotron-3.5-Super-VL`), which
+   lists text that overflows, is cut off, or is still untranslated;
+3. finds the text box each flagged snippet comes from, computes how many characters fit (from the box size and font
+   size in the PowerPoint XML; for Word, from the original's length), and asks the text model for a shorter version
+   (or a translation, if it was left untranslated);
+4. rewrites **only those boxes**, renders again and checks again (at most 2 rounds), then prints the issue counts
+   before and after.
+
+```
+lingoffice deck.pptx --to de --provider nebius --check-layout
+lingoffice deck.pptx --to fr --provider nebius --check-layout --layout-model <vision model> \
+                     --layout-report layout.json --layout-images pages/
+```
+
+Needs LibreOffice (`soffice`; or set `LINGOFFICE_SOFFICE` to its path) and poppler (`apt install poppler-utils`,
+`brew install poppler`). lingoffice checks for them before translating. Images go in the OpenAI format, so the
+vision model must be on `nebius`, `openai`, `openai-compatible` or `ollama`. `--layout-rounds 0` only reports.
+Excel is not checked (sheets have no fixed pages).
+
+Status: tested offline with real LibreOffice rendering and scripted model answers (`demo/run_demo.py`, pictures
+below); not yet run against the real Nemotron model.
+
+| Before (German, overflowing) | After the layout check |
+|---|---|
+| ![before](demo/slide4-before.de.png) | ![after](demo/slide4-after.de.png) |
+
 ## What it translates
 
 - **Word:** body, tables, headers, footers, footnotes, endnotes, text boxes.
@@ -123,7 +156,9 @@ No key, no network except one 3.4 MB open-licence test file. A fake backend answ
 instead of a translation, so every character can be checked). Round trip on real open-licence files (FR/DE/IT/NL
 Word, EN PowerPoint, DE Excel) and synthetic files: every formatting node count unchanged, every other part
 byte-identical, and LibreOffice opens every output (if installed; CI installs it). A fuzz test damages the markers the
-way small models do on 60–80 % of answers.
+way small models do on 60–80 % of answers. The layout check is tested with a fake renderer and canned vision-model
+answers (overflow, untranslated text, garbage replies, no issues, the 2-round cap), plus one real LibreOffice render
+of `demo/deck.en.pptx` when LibreOffice is installed.
 
 ## Licence
 

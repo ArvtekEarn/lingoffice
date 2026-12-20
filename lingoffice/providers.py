@@ -3,6 +3,7 @@
 Every backend has .chat(system, user, max_tokens) -> (text, usage) where usage = {'in': tokens, 'out': tokens}.
 HTTP goes through .transport(url, headers, body_dict) -> response dict, so tests can plug in a fake.
 """
+import base64
 import json
 import os
 import random
@@ -90,6 +91,17 @@ class Provider:
         return k
 
     def chat(self, system, user, max_tokens=8000):
+        return self._retrying(lambda: self._chat(system, user, max_tokens))
+
+    def chat_images(self, system, user, images, max_tokens=4000):
+        """Text plus images (list of (mime, bytes)) -> (text, usage). OpenAI-shaped providers only (used by
+        --check-layout to send rendered pages to a vision model)."""
+        if not hasattr(self, '_chat_images'):
+            raise ProviderError(f'{self.name}: image input is only wired for OpenAI-compatible providers '
+                                f'(nebius, openai, openai-compatible, ollama)')
+        return self._retrying(lambda: self._chat_images(system, user, images, max_tokens))
+
+    def _retrying(self, call):
         delay = 2.0
         for attempt in range(self.max_retries + 1):
             if self.min_interval:
@@ -98,7 +110,7 @@ class Provider:
                     self.sleep(gap)
                 self._last = time.time()
             try:
-                return self._chat(system, user, max_tokens)
+                return call()
             except RetryableError as e:
                 if attempt == self.max_retries:
                     raise ProviderError(f'{self.name}: gave up after {attempt + 1} tries: {e}')
@@ -116,8 +128,20 @@ class OpenAI(Provider):
     key_required = True
 
     def _chat(self, system, user, max_tokens):
+        return self._send(system, user)
+
+    def _chat_images(self, system, user, images, max_tokens):
+        content = [{'type': 'text', 'text': user}]
+        for mime, data in images:
+            content.append({'type': 'image_url', 'image_url': {
+                'url': f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')}})
+        return self._send(system, content, max_tokens)
+
+    def _send(self, system, user, max_tokens=None):
         body = {'model': self.model, 'messages': [{'role': 'system', 'content': system},
                                                   {'role': 'user', 'content': user}]}
+        if max_tokens:
+            body['max_tokens'] = max_tokens
         jm = self.json_mode if self.json_mode is not None else (self.name == 'openai')
         if jm:
             body['response_format'] = {'type': 'json_object'}

@@ -7,6 +7,7 @@
   lingoffice report.docx --to fr --provider nebius                  # Nebius Token Factory, key in NEBIUS_API_KEY
   lingoffice notes.docx  --to en --provider openai-compatible --base-url https://openrouter.ai/api/v1 --model ...
   lingoffice report.docx --to fr --dry-run                        # characters, requests and estimated cost, no call
+  lingoffice deck.pptx   --to de --provider nebius --check-layout  # + vision check of every slide, fix overflow
 """
 import argparse
 import json
@@ -20,6 +21,10 @@ from .document import Document, UnsupportedFile
 def _out_path(src, to):
     root, ext = os.path.splitext(src)
     return f'{root}.{to.lower()}{ext}'
+
+
+def layout_default():
+    return 'nvidia/Nemotron-3.5-Super-VL'  # same as layout.DEFAULT_VL_MODEL; layout.py is imported only when used
 
 
 def build_parser():
@@ -46,12 +51,23 @@ def build_parser():
     ap.add_argument('--batch-chars', type=int, default=4000, help='characters per request (default 4000)')
     ap.add_argument('--keep-cache', action='store_true', help='keep the resume file after a complete run')
     ap.add_argument('--report', help='write the run statistics as JSON to this file')
+    lg = ap.add_argument_group('layout check (.pptx, .docx; needs LibreOffice)')
+    lg.add_argument('--check-layout', action='store_true',
+                    help='after translating, render original and translation with LibreOffice, let a vision model '
+                         'find overflowing, cut or untranslated text, rewrite only those boxes, check again')
+    lg.add_argument('--layout-model', help='vision model for --check-layout (default: nebius '
+                                           f'{layout_default()}; other providers: the --model)')
+    lg.add_argument('--layout-rounds', type=int, default=2, choices=[0, 1, 2],
+                    help='repair rounds (default 2; 0 = only report)')
+    lg.add_argument('--layout-report', help='write the layout check (issues before/after, rewrites) as JSON here')
+    lg.add_argument('--layout-images', help='keep the rendered pages (original, before, after) as PNGs in this folder')
+    lg.add_argument('--layout-dpi', type=int, default=80, help='render resolution sent to the vision model (default 80)')
     ap.add_argument('-q', '--quiet', action='store_true')
     ap.add_argument('--version', action='version', version=f'lingoffice {__version__}')
     return ap
 
 
-def main(argv=None, transport=None):
+def main(argv=None, transport=None, renderer=None):
     ap = build_parser()
     a = ap.parse_args(argv)
     if not a.list_models and (not a.input or not a.to):
@@ -91,6 +107,23 @@ def main(argv=None, transport=None):
             return 0
         if transport is None and a.provider not in ('openai-compatible', 'ollama'):
             prov.key()  # fail early, before reading the whole file
+        vl = None
+        if a.check_layout:
+            from . import layout
+            from .document import kind_of
+            if kind_of(a.input) not in ('pptx', 'docx'):
+                raise ValueError('--check-layout works on .pptx and .docx files')
+            if not hasattr(prov, '_chat_images'):
+                raise ValueError('--check-layout sends images in the OpenAI format: use --provider nebius, openai, '
+                                 'openai-compatible or ollama')
+            renderer = renderer or layout.Renderer(dpi=a.layout_dpi)  # fails now, before translating, if missing
+            vmodel = a.layout_model or (layout.DEFAULT_VL_MODEL if a.provider == 'nebius' else prov.model)
+            vl = providers.make(a.provider, model=vmodel, base_url=a.base_url, key_env=a.key_env,
+                                transport=transport, json_mode=jm, min_interval=a.min_interval, timeout=a.timeout,
+                                **extra)
+            vl.on_retry = lambda n, wait, err: say(f'  retry {n} in {wait:.0f}s ({str(err)[:120]})')
+        elif a.layout_report or a.layout_images or a.layout_model:
+            ap.error('--layout-* options need --check-layout')
         prov.on_retry = lambda n, wait, err: say(f'  retry {n} in {wait:.0f}s ({str(err)[:120]})')
         out = a.out or _out_path(a.input, a.to)
         if os.path.abspath(out) == os.path.abspath(a.input):
@@ -112,9 +145,23 @@ def main(argv=None, transport=None):
         if a.report:
             with open(a.report, 'w') as f:
                 json.dump(info, f, indent=1)
+        if vl is not None:
+            from . import layout
+            keep = (a.to or '').lower().split('-')[0] not in core.NO_SPACE_LANGS
+            say(f'checking the layout ({a.provider} {vl.model}, rendering with LibreOffice)')
+            rep = layout.check_layout(a.input, out, a.to, prov, vl, a.source, a.layout_rounds, renderer,
+                                      progress=say, keep_dir=a.layout_images, keep_spaces=keep)
+            b, f_ = rep['before'], rep['after']
+            print(f"layout: {b['total']} issue(s) before ({b['overflow']} overflow, {b['cut']} cut, "
+                  f"{b['untranslated']} untranslated, {b['other']} other), {f_['total']} after "
+                  f"{rep['rounds_run']} repair round(s); {sum(1 for x in rep['rewrites'] if x['paragraphs_changed'])} "
+                  f"box(es) rewritten", file=sys.stderr if a.quiet else sys.stdout)
+            if a.layout_report:
+                with open(a.layout_report, 'w', encoding='utf-8') as f:
+                    json.dump(rep, f, indent=1, ensure_ascii=False)
         print(out)
         return 0 if not info['untranslated'] else 3
-    except (UnsupportedFile, providers.ProviderError, ValueError, OSError) as e:
+    except (UnsupportedFile, providers.ProviderError, ValueError, OSError) as e:  # LayoutError is a ValueError
         print(f'lingoffice: {e}', file=sys.stderr)
         return 2
     except KeyboardInterrupt:

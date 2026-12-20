@@ -294,5 +294,21 @@ class LayoutMetric(BenchCase):
         self.assertIn('layout check failed', read(os.path.join(self.tmp, 'BENCHMARK.md')))
 
 
+class RealRunWorkflow(unittest.TestCase):
+    """.github/workflows/nebius-real-run.yml: starts by hand or by a nebius-run/** push, nothing else."""
+
+    def test_triggers_and_safety_steps(self):
+        y = read(os.path.join(ROOT, '.github', 'workflows', 'nebius-real-run.yml'))
+        on = y.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+        self.assertIn('workflow_dispatch:', on)
+        self.assertIn("push:\n    branches: ['nebius-run/**']", on)
+        self.assertNotIn('pull_request', on)
+        self.assertIn('run.json', y)
+        self.assertIn('The repository secret NEBIUS_API_KEY is not set', y)
+        self.assertIn('id: leak', y)
+        self.assertEqual(y.count("steps.leak.outcome == 'success'"), 2)  # upload and commit-back both gated
+        self.assertNotIn('${{ inputs.', y.split('run: |', 1)[1].split('env:', 1)[0])
+
+
 if __name__ == '__main__':
     unittest.main()

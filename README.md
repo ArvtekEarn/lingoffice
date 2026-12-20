@@ -159,12 +159,14 @@ python tools/bench_nebius.py --fake                         # offline sample: fa
 export NEBIUS_API_KEY=...
 python tools/bench_nebius.py --list-models                  # requested models the endpoint doesn't serve are skipped
 python tools/bench_nebius.py --models Qwen/Qwen3-30B-A3B-Instruct-2507 --pairs en-de,fr-en --limit 1
+python tools/bench_nebius.py --check-layout --pairs en-de --limit 3   # + layout issues before/after (LibreOffice)
 ```
 
 Output: `bench-out/runs.jsonl` (one JSON line per run), `bench-out/BENCHMARK.md` (tables by model, by model and pair,
 every run) and the translated files. In this repository the real run is the manual GitHub Actions workflow
-**nebius real run** (Actions tab → Run workflow; needs the repository secret `NEBIUS_API_KEY`); it uploads the results
-as an artifact and fails if the key appears in any output. **Results come later**: no real-key run yet.
+**nebius real run** (Actions tab → Run workflow, or push a branch `nebius-run/<name>` with an optional `run.json`;
+needs the repository secret `NEBIUS_API_KEY`); it uploads the results as an artifact, commits them back to a
+`nebius-run/**` branch under `results/run-<n>/`, and fails if the key appears in any output. See `demo/run_real.md`. **Results come later**: no real-key run yet.
 `docs/BENCHMARK-sample.md` shows the table format from a fake run (not model quality).
 
 ## Tests

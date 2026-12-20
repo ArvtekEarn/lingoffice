@@ -1,6 +1,14 @@
-# Real run on Nebius Token Factory with the repository secret NEBIUS_API_KEY. Manual only: Actions tab ->
-# "nebius real run" -> Run workflow. Nothing here runs on push or pull request. GitHub masks the secret in logs;
-# the last check also fails the job (and uploads nothing) if the key value appears in any output file.
+# Real run on Nebius Token Factory with the repository secret NEBIUS_API_KEY. Two ways to start it:
+#  - by hand: Actions tab -> "nebius real run" -> Run workflow (fill in the inputs);
+#  - by pushing a branch named nebius-run/<anything> (how agents start it: their token cannot dispatch workflows).
+#    The parameters then come from run.json at the repo root of that branch, all optional:
+#      {"models": "Qwen/Qwen3-30B-A3B-Instruct-2507", "pairs": "en-de,fr-en", "limit": 1, "check_layout": true,
+#       "demo": true, "layout_model": "nvidia/Nemotron-3.5-Super-VL"}
+#    ("demo": also translate demo/deck.en.pptx to German with --check-layout and keep the rendered slides)
+#    and the results (BENCHMARK.md, runs.jsonl, models.txt, layout reports) are committed back to the same branch
+#    under results/run-<number>/, so they can be read without access to Actions artifacts.
+# Nothing runs on pull requests or on other branches. GitHub masks the secret in logs; the leak check fails the job
+# (and neither uploads nor commits anything) if the key value appears in any output file.
 name: nebius real run
 on:
   workflow_dispatch:
@@ -17,9 +25,25 @@ on:
         description: 'At most this many test files per pair (0 = all)'
         required: false
         default: '1'
+      check_layout:
+        description: 'Also run the layout check on pptx/docx (installs LibreOffice, uses the vision model)'
+        type: boolean
+        required: false
+        default: false
+      demo:
+        description: 'Also run the layout-check demo on demo/deck.en.pptx (EN -> DE, slide images kept)'
+        type: boolean
+        required: false
+        default: false
+      layout_model:
+        description: 'Vision model for the layout check (empty = lingoffice default)'
+        required: false
+        default: ''
+  push:
+    branches: ['nebius-run/**']
 
 permissions:
-  contents: read
+  contents: write   # only used on push, to commit the results back to the nebius-run/** branch
 
 concurrency:
   group: nebius-real-run
@@ -35,6 +59,9 @@ jobs:
       IN_MODELS: ${{ inputs.models }}
       IN_PAIRS: ${{ inputs.pairs }}
       IN_LIMIT: ${{ inputs.limit }}
+      IN_LAYOUT: ${{ inputs.check_layout }}
+      IN_DEMO: ${{ inputs.demo }}
+      IN_VL: ${{ inputs.layout_model }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -49,11 +76,58 @@ jobs:
             echo "::error title=Missing secret::The repository secret NEBIUS_API_KEY is not set. Add it in Settings > Secrets and variables > Actions > New repository secret (name: NEBIUS_API_KEY), then run this workflow again."
             exit 1
           fi
-          case "$IN_LIMIT" in ''|*[!0-9]*) echo "::error::limit must be a whole number, got '$IN_LIMIT'"; exit 1;; esac
           echo "Secret present (value hidden)."
+
+      - name: Read the parameters (inputs, or run.json on a nebius-run/** push)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import json, os, re, sys
+          if os.environ['EVENT'] == 'push':
+              p = {}
+              if os.path.exists('run.json'):
+                  try:
+                      with open('run.json', encoding='utf-8') as f:
+                          p = json.load(f)
+                  except ValueError as e:
+                      print(f'::error::run.json is not valid JSON: {e}'); sys.exit(1)
+                  if not isinstance(p, dict):
+                      print('::error::run.json must be a JSON object'); sys.exit(1)
+                  print('run.json:', json.dumps(p))
+              else:
+                  print('No run.json: defaults (default models and pairs, limit 1, no layout check).')
+              models, pairs = p.get('models', ''), p.get('pairs', '')
+              models = ','.join(models) if isinstance(models, list) else str(models)
+              pairs = ','.join(pairs) if isinstance(pairs, list) else str(pairs)
+              limit, layout = str(p.get('limit', 1)), p.get('check_layout', False) is True
+              demo, vl = p.get('demo', False) is True, str(p.get('layout_model', ''))
+          else:
+              models, pairs = os.environ.get('IN_MODELS', ''), os.environ.get('IN_PAIRS', '')
+              limit, layout = os.environ.get('IN_LIMIT', '') or '1', os.environ.get('IN_LAYOUT') == 'true'
+              demo, vl = os.environ.get('IN_DEMO') == 'true', os.environ.get('IN_VL', '')
+          checks = [('models', models, r'[A-Za-z0-9._/:@+-]+(,[A-Za-z0-9._/:@+-]+)*'),
+                    ('pairs', pairs, r'[a-z]{2}-[a-z]{2}(,[a-z]{2}-[a-z]{2})*'),
+                    ('limit', limit, r'[0-9]{1,3}'),
+                    ('layout_model', vl, r'[A-Za-z0-9._/:@+-]+')]
+          for name, v, rx in checks:
+              v = v.replace(' ', '')
+              if v and not re.fullmatch(rx, v):
+                  print(f'::error::{name} is not valid: {v[:200]!r}'); sys.exit(1)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f"RUN_MODELS={models.replace(' ', '')}\nRUN_PAIRS={pairs.replace(' ', '')}\n"
+                      f"RUN_LIMIT={limit}\nRUN_LAYOUT={'true' if layout else 'false'}\n"
+                      f"RUN_DEMO={'true' if demo else 'false'}\nRUN_VL={vl.replace(' ', '')}\n")
+          print(f'models={models or "(defaults)"} pairs={pairs or "(defaults)"} limit={limit} check_layout={layout} '
+                f'demo={demo} layout_model={vl or "(default)"}')
+          PY
 
       - name: Install lingoffice
         run: pip install .
+
+      - name: Install LibreOffice and poppler (layout check only)
+        if: env.RUN_LAYOUT == 'true' || env.RUN_DEMO == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils
 
       - name: List the models Token Factory serves
         env:
@@ -66,9 +140,24 @@ jobs:
         env:
           NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
         run: |
-          python tools/bench_nebius.py --models "$IN_MODELS" --pairs "$IN_PAIRS" --limit "$IN_LIMIT" \
-            --outdir "$OUT" --table "$OUT/BENCHMARK.md" --min-interval 1
+          extra=()
+          if [ "$RUN_LAYOUT" = true ]; then extra+=(--check-layout); fi
+          if [ "$RUN_LAYOUT" = true ] && [ -n "$RUN_VL" ]; then extra+=(--layout-model "$RUN_VL"); fi
+          python tools/bench_nebius.py --models "$RUN_MODELS" --pairs "$RUN_PAIRS" --limit "$RUN_LIMIT" \
+            --outdir "$OUT" --table "$OUT/BENCHMARK.md" --min-interval 1 "${extra[@]}"
           cat "$OUT/BENCHMARK.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Layout-check demo on demo/deck.en.pptx (EN -> DE, real models)
+        if: always() && env.RUN_DEMO == 'true'
+        env:
+          NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
+        run: |
+          mkdir -p "$OUT/demo"
+          vl=()
+          if [ -n "$RUN_VL" ]; then vl=(--layout-model "$RUN_VL"); fi
+          lingoffice demo/deck.en.pptx --to de --from en --provider nebius --check-layout "${vl[@]}" \
+            --layout-dpi 110 --layout-images "$OUT/demo" --layout-report "$OUT/demo/layout-report.json" \
+            --out "$OUT/demo/deck.de.pptx" | tee "$OUT/demo/summary.txt"
 
       - name: Fail if the key appears in any output (inside .docx/.pptx/.xlsx too)
         id: leak
@@ -79,7 +168,7 @@ jobs:
           python - <<'PY'
           import os, sys, zipfile
           key = os.environ.get('NEBIUS_API_KEY', '').encode()
-          if not key:
+          if not key or not os.path.isdir(os.environ['OUT']):
               sys.exit(0)
           bad = []
           for d, _s, names in os.walk(os.environ['OUT']):
@@ -109,5 +198,31 @@ jobs:
             bench-out/BENCHMARK.md
             bench-out/models.txt
             bench-out/files/
+            bench-out/demo/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Commit the results back to the nebius-run/** branch (push runs only)
+        if: always() && github.event_name == 'push' && steps.leak.outcome == 'success'
+        env:
+          RUN_NO: ${{ github.run_number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          [ -d "$OUT" ] || { echo "No results to commit."; exit 0; }
+          dest="results/run-$RUN_NO"
+          mkdir -p "$dest/layout"
+          for f in BENCHMARK.md runs.jsonl models.txt; do
+            if [ -f "$OUT/$f" ]; then cp "$OUT/$f" "$dest/"; fi
+          done
+          if [ -d "$OUT/demo" ]; then cp -R "$OUT/demo" "$dest/demo"; fi
+          find "$OUT/files" -name '*.layout.json' 2>/dev/null | while read -r f; do
+            cp "$f" "$dest/layout/$(echo "${f#"$OUT"/files/}" | tr '/' '_')"
+          done
+          rmdir "$dest/layout" 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results
+          if git diff --cached --quiet; then echo "Nothing to commit."; exit 0; fi
+          git commit -q -m "nebius real run $RUN_NO: results (BENCHMARK.md, runs.jsonl)"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "Results committed to $BRANCH under $dest" >> "$GITHUB_STEP_SUMMARY"

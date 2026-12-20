@@ -1,0 +1,113 @@
+# Real run on Nebius Token Factory with the repository secret NEBIUS_API_KEY. Manual only: Actions tab ->
+# "nebius real run" -> Run workflow. Nothing here runs on push or pull request. GitHub masks the secret in logs;
+# the last check also fails the job (and uploads nothing) if the key value appears in any output file.
+name: nebius real run
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'Comma-separated model ids (empty = defaults in tools/bench_nebius.py)'
+        required: false
+        default: ''
+      pairs:
+        description: 'Comma-separated language pairs, e.g. en-de,fr-en (empty = en-de,en-fr,fr-en,it-en,nl-en)'
+        required: false
+        default: ''
+      limit:
+        description: 'At most this many test files per pair (0 = all)'
+        required: false
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nebius-real-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OUT: bench-out
+      # inputs go through env, never pasted into the shell script
+      IN_MODELS: ${{ inputs.models }}
+      IN_PAIRS: ${{ inputs.pairs }}
+      IN_LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Check that the NEBIUS_API_KEY secret exists
+        env:
+          NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
+        run: |
+          if [ -z "$NEBIUS_API_KEY" ]; then
+            echo "::error title=Missing secret::The repository secret NEBIUS_API_KEY is not set. Add it in Settings > Secrets and variables > Actions > New repository secret (name: NEBIUS_API_KEY), then run this workflow again."
+            exit 1
+          fi
+          case "$IN_LIMIT" in ''|*[!0-9]*) echo "::error::limit must be a whole number, got '$IN_LIMIT'"; exit 1;; esac
+          echo "Secret present (value hidden)."
+
+      - name: Install lingoffice
+        run: pip install .
+
+      - name: List the models Token Factory serves
+        env:
+          NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
+        run: |
+          mkdir -p "$OUT"
+          lingoffice --provider nebius --list-models | tee "$OUT/models.txt"
+
+      - name: Benchmark
+        env:
+          NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
+        run: |
+          python tools/bench_nebius.py --models "$IN_MODELS" --pairs "$IN_PAIRS" --limit "$IN_LIMIT" \
+            --outdir "$OUT" --table "$OUT/BENCHMARK.md" --min-interval 1
+          cat "$OUT/BENCHMARK.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail if the key appears in any output (inside .docx/.pptx/.xlsx too)
+        id: leak
+        if: always()
+        env:
+          NEBIUS_API_KEY: ${{ secrets.NEBIUS_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os, sys, zipfile
+          key = os.environ.get('NEBIUS_API_KEY', '').encode()
+          if not key:
+              sys.exit(0)
+          bad = []
+          for d, _s, names in os.walk(os.environ['OUT']):
+              for n in names:
+                  p = os.path.join(d, n)
+                  with open(p, 'rb') as f:
+                      data = f.read()
+                  if key in data:
+                      bad.append(p)
+                  elif zipfile.is_zipfile(p):
+                      with zipfile.ZipFile(p) as z:
+                          if any(key in z.read(m) for m in z.namelist()):
+                              bad.append(p)
+          if bad:
+              print('::error::the API key was found in: ' + ', '.join(bad) + ' (nothing uploaded)')
+              sys.exit(1)
+          print('No key in the outputs.')
+          PY
+
+      - name: Upload results
+        if: always() && steps.leak.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nebius-real-run-${{ github.run_number }}
+          path: |
+            bench-out/runs.jsonl
+            bench-out/BENCHMARK.md
+            bench-out/models.txt
+            bench-out/files/
+          if-no-files-found: warn
+          retention-days: 30

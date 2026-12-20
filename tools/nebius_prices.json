@@ -1,0 +1,10 @@
+{
+  "_readme": "USD per 1 million tokens, from the Nebius Token Factory price list (needs a login). Fill in both numbers for a model to get a cost per page in BENCHMARK.md; null gives n/a. Write the date you read them.",
+  "read_on": null,
+  "models": {
+    "Qwen/Qwen3-30B-A3B-Instruct-2507": {"input_per_1m": null, "output_per_1m": null},
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": {"input_per_1m": null, "output_per_1m": null},
+    "zai-org/GLM-5.3-Flash": {"input_per_1m": null, "output_per_1m": null},
+    "nvidia/Nemotron-3_5-Lightning": {"input_per_1m": null, "output_per_1m": null}
+  }
+}

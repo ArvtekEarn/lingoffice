@@ -113,6 +113,27 @@ untranslated (run again to retry them), 130 interrupted (run again to resume).
 Small local models (1–3B) translate roughly and break inline formatting more often (lingoffice then keeps the text
 and simplifies the formatting of that paragraph). 7B or bigger is a good start (qwen2.5:7b, llama3.1:8b, mistral).
 
+## Benchmark
+
+`tools/bench_nebius.py` runs open models on Nebius Token Factory over the openly licensed test files
+(`tests/fixtures/SOURCES.md`): models × language pairs (default EN→DE, EN→FR, FR→EN, IT→EN, NL→EN) × files. Per run:
+share of paragraphs with formatting kept, untranslated paragraphs (left untranslated, unchanged, or still in the source
+language by a stopword check), XML structure nodes changed (should be 0), tokens in/out from the API, time, and cost
+per page (1,500 source characters) once you fill the prices in `tools/nebius_prices.json`.
+
+```
+python tools/bench_nebius.py --fake                         # offline sample: fake backend, no key, no network
+export NEBIUS_API_KEY=...
+python tools/bench_nebius.py --list-models                  # requested models the endpoint doesn't serve are skipped
+python tools/bench_nebius.py --models Qwen/Qwen3-30B-A3B-Instruct-2507 --pairs en-de,fr-en --limit 1
+```
+
+Output: `bench-out/runs.jsonl` (one JSON line per run), `bench-out/BENCHMARK.md` (tables by model, by model and pair,
+every run) and the translated files. In this repository the real run is the manual GitHub Actions workflow
+**nebius real run** (Actions tab → Run workflow; needs the repository secret `NEBIUS_API_KEY`); it uploads the results
+as an artifact and fails if the key appears in any output. **Results come later**: no real-key run yet.
+`docs/BENCHMARK-sample.md` shows the table format from a fake run (not model quality).
+
 ## Tests
 
 ```

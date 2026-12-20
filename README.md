@@ -44,9 +44,25 @@ lingoffice report.docx --to fr --dry-run                              # size and
 |---|---|
 | **Ollama** (local, offline) | **Tested** with real runs (qwen2.5 1.5B: 31/31 paragraphs of a French Word file, output opens in LibreOffice) |
 | OpenAI, Anthropic, Google Gemini | Implemented and unit-tested against the documented API shapes; **real-key test pending** |
+| **Nebius Token Factory** (open models: Qwen, DeepSeek, GLM, Kimi, NVIDIA Nemotron) | Built-in preset (`--provider nebius`), unit-tested against the documented API; real-key test pending |
 | OpenAI-compatible (OpenRouter, Mistral, LM Studio, llama.cpp server) | Same code path as Ollama; real test pending per service |
 
 If you run it with one of the "pending" providers, an issue saying "worked / didn't" helps a lot.
+
+## Nebius Token Factory (open models)
+
+```
+export NEBIUS_API_KEY=...                                  # from tokenfactory.nebius.com, read from the environment only
+lingoffice --provider nebius --list-models                 # what the serverless endpoints serve today
+lingoffice report.docx --to fr --provider nebius           # default model: Qwen/Qwen3-30B-A3B-Instruct-2507
+lingoffice report.docx --to de --provider nebius --model zai-org/GLM-5.4 --region eu-north1
+```
+
+Calls `https://api.tokenfactory.nebius.com/v1` directly (OpenAI-compatible). `--region` sends requests to that
+region's own URL (`https://api.tokenfactory.<region>.nebius.com/v1`). Nebius says public serverless endpoints can move
+between regions without notice; only a dedicated endpoint guarantees where requests are processed
+([docs](https://docs.tokenfactory.nebius.com/public-serverless)). Model ids change: Nebius retires serverless models
+every few months, so check `--list-models` and pass `--model`.
 
 ## What it translates
 

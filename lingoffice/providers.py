@@ -6,6 +6,7 @@ HTTP goes through .transport(url, headers, body_dict) -> response dict, so tests
 import json
 import os
 import random
+import re
 import time
 import urllib.error
 import urllib.request
@@ -22,8 +23,9 @@ class RetryableError(ProviderError):
 
 
 def http_json(url, headers, body, timeout=300):
-    req = urllib.request.Request(url, json.dumps(body).encode('utf-8'),
-                                 {'Content-Type': 'application/json', **headers})
+    """POST body as JSON and return the JSON answer; body=None sends a GET (used to list models)."""
+    data = None if body is None else json.dumps(body).encode('utf-8')
+    req = urllib.request.Request(url, data, {'Content-Type': 'application/json', **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
@@ -47,7 +49,13 @@ DEFAULTS = {
     'gemini': ('https://generativelanguage.googleapis.com/v1beta', 'gemini-3.5-flash-lite', 'GEMINI_API_KEY'),
     'openai-compatible': (None, None, 'OPENAI_API_KEY'),
     'ollama': ('http://localhost:11434/v1', 'qwen2.5:7b', 'OLLAMA_API_KEY'),
+    # Nebius Token Factory: OpenAI-compatible, open models (docs.tokenfactory.nebius.com/quickstart, read 20 Dec 2026).
+    # The default model was on the serverless list in Nov 2026; check `lingoffice --provider nebius --list-models`.
+    'nebius': ('https://api.tokenfactory.nebius.com/v1', 'Qwen/Qwen3-30B-A3B-Instruct-2507', 'NEBIUS_API_KEY'),
 }
+
+NEBIUS_REGION_URL = 'https://api.tokenfactory.{region}.nebius.com/v1'
+_REGION = re.compile(r'^[a-z]{2,}-[a-z]+[0-9]+$')
 
 
 class Provider:
@@ -105,6 +113,7 @@ class Provider:
 
 class OpenAI(Provider):
     name = 'openai'
+    key_required = True
 
     def _chat(self, system, user, max_tokens):
         body = {'model': self.model, 'messages': [{'role': 'system', 'content': system},
@@ -113,7 +122,7 @@ class OpenAI(Provider):
         if jm:
             body['response_format'] = {'type': 'json_object'}
         headers = {}
-        k = self.key(required=self.name == 'openai')
+        k = self.key(required=self.key_required)
         if k:
             headers['Authorization'] = 'Bearer ' + k
         r = self.transport(self.base + '/chat/completions', headers, body)
@@ -125,9 +134,42 @@ class OpenAI(Provider):
         return text, {'in': u.get('prompt_tokens', 0), 'out': u.get('completion_tokens', 0)}
 
 
+    def list_models(self):
+        """Model ids the endpoint serves (GET /models), sorted."""
+        headers = {}
+        k = self.key(required=self.key_required)
+        if k:
+            headers['Authorization'] = 'Bearer ' + k
+        r = self.transport(self.base + '/models', headers, None)
+        try:
+            return sorted(m['id'] for m in r['data'])
+        except (KeyError, TypeError):
+            raise ProviderError(f'unexpected answer: {str(r)[:300]}')
+
+
 class OpenAICompatible(OpenAI):
     """OpenRouter, Mistral, Ollama, LM Studio, llama.cpp server... any /chat/completions endpoint."""
     name = 'openai-compatible'
+    key_required = False
+
+
+class Nebius(OpenAI):
+    """Nebius Token Factory (open models: Qwen, DeepSeek, GLM, Kimi, NVIDIA Nemotron...), called directly.
+
+    region='eu-north1' etc. sends requests straight to that region's URL; without it the global URL is used, which
+    Nebius routes to wherever the model runs. Public endpoints don't guarantee a region (dedicated endpoints do).
+    """
+    name = 'nebius'
+    key_required = True
+
+    def __init__(self, *a, region=None, **kw):
+        if region:
+            if not _REGION.match(region):
+                raise ProviderError(f'bad --region {region!r} (expected something like eu-north1)')
+            if kw.get('base_url'):
+                raise ProviderError('give --region or --base-url, not both')
+            kw['base_url'] = NEBIUS_REGION_URL.format(region=region)
+        super().__init__(*a, **kw)
 
 
 class Ollama(OpenAICompatible):
@@ -169,7 +211,7 @@ class Gemini(Provider):
                       'out': u.get('candidatesTokenCount', 0) + u.get('thoughtsTokenCount', 0)}
 
 
-PROVIDERS = {c.name: c for c in (OpenAI, OpenAICompatible, Ollama, Anthropic, Gemini)}
+PROVIDERS = {c.name: c for c in (OpenAI, OpenAICompatible, Ollama, Nebius, Anthropic, Gemini)}
 
 
 def make(name, **kw):

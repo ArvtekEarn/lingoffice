@@ -188,6 +188,42 @@ class Providers(Base):
         self.assertNotIn('Authorization', h)
         self.assertNotIn('response_format', body)
 
+    def test_nebius_shape(self):
+        url, h, body = self.one_call('nebius')
+        self.assertEqual(url, 'https://api.tokenfactory.nebius.com/v1/chat/completions')
+        self.assertEqual(h['Authorization'], 'Bearer ' + KEY)
+        self.assertEqual(body['model'], 'm')
+        self.assertNotIn('response_format', body)  # JSON mode only on models tagged for it; opt in with --json-mode on
+
+    def test_nebius_defaults_and_key_env(self):
+        p = providers.make('nebius', transport=fake.FakeTransport())
+        self.assertEqual(p.key_env, 'NEBIUS_API_KEY')
+        self.assertTrue(p.model)
+        os.environ.pop('NEBIUS_API_KEY', None)
+        with self.assertRaises(providers.ProviderError) as cm:
+            p.chat('s', '{"1": "a"}')
+        self.assertIn('NEBIUS_API_KEY', str(cm.exception))
+
+    def test_nebius_region(self):
+        t = fake.FakeTransport()
+        p = providers.make('nebius', transport=t, key_env='LINGOFFICE_TEST_KEY', region='eu-north1')
+        p.chat('s', '{"1": "a"}')
+        self.assertEqual(t.calls[0][0], 'https://api.tokenfactory.eu-north1.nebius.com/v1/chat/completions')
+        for bad in ('eu north', 'x.evil.com/', 'EU-NORTH1'):
+            with self.assertRaises(providers.ProviderError):
+                providers.make('nebius', transport=t, region=bad)
+        with self.assertRaises(providers.ProviderError):
+            providers.make('nebius', transport=t, region='eu-north1', base_url='http://x/v1')
+
+    def test_list_models(self):
+        t = fake.FakeTransport()
+        p = providers.make('nebius', transport=t, key_env='LINGOFFICE_TEST_KEY')
+        self.assertEqual(p.list_models(), ['fake/model-a', 'fake/model-b'])
+        url, h, body = t.calls[0]
+        self.assertEqual(url, 'https://api.tokenfactory.nebius.com/v1/models')
+        self.assertIsNone(body)
+        self.assertEqual(h['Authorization'], 'Bearer ' + KEY)
+
     def test_missing_key_message(self):
         del os.environ['LINGOFFICE_TEST_KEY']
         with self.assertRaises(providers.ProviderError) as cm:
@@ -234,6 +270,35 @@ class Cli(Base):
         for f in os.listdir(self.tmp):
             self.assertNotIn(KEY.encode(), open(os.path.join(self.tmp, f), 'rb').read(), f)
         self.assertNotIn(KEY, err + out)
+
+    def test_nebius_full_run(self):
+        src = os.path.join(self.tmp, 'brief.docx')
+        shutil.copy(SYN, src)
+        t = fake.FakeTransport()
+        rc, out, err = self.cli(src, '--to', 'fr', '--provider', 'nebius', '--region', 'eu-north1',
+                                '--key-env', 'LINGOFFICE_TEST_KEY', transport=t)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, 'brief.fr.docx')))
+        self.assertTrue(all(u.startswith('https://api.tokenfactory.eu-north1.nebius.com/v1/') for u, _, _ in t.calls))
+        self.assertIn('nebius', err)
+        self.assertNotIn(KEY, err + out)
+
+    def test_cli_list_models_and_flag_checks(self):
+        rc, out, err = self.cli('--provider', 'nebius', '--list-models', '--key-env', 'LINGOFFICE_TEST_KEY',
+                                transport=fake.FakeTransport())
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.split(), ['fake/model-a', 'fake/model-b'])
+        rc, out, err = self.cli('--provider', 'anthropic', '--list-models', '--key-env', 'LINGOFFICE_TEST_KEY',
+                                transport=fake.FakeTransport())
+        self.assertEqual(rc, 2)
+        for args in ((SYN,), (SYN, '--to', 'fr', '--region', 'eu-north1')):
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    cli.main(list(args))
+        os.environ.pop('NEBIUS_API_KEY', None)
+        rc, _, err = self.cli(SYN, '--to', 'fr', '--provider', 'nebius', '--out', os.path.join(self.tmp, 'o.docx'))
+        self.assertEqual(rc, 2)
+        self.assertIn('NEBIUS_API_KEY', err)
 
     def test_errors(self):
         bad = os.path.join(self.tmp, 'x.pdf')

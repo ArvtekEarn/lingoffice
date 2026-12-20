@@ -68,6 +68,9 @@ class FakeTransport:
     def __call__(self, url, headers, body):
         from .providers import RetryableError
         self.calls.append((url, dict(headers), body))
+        if body is None:                                       # GET /models
+            return {'object': 'list', 'data': [{'id': 'fake/model-b', 'object': 'model'},
+                                               {'id': 'fake/model-a', 'object': 'model'}]}
         if self.fail_first > 0:
             self.fail_first -= 1
             raise RetryableError('HTTP 429: slow down', retry_after=0)

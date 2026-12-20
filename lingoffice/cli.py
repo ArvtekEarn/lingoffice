@@ -4,6 +4,7 @@
   lingoffice slides.pptx --to de --provider anthropic             # ANTHROPIC_API_KEY
   lingoffice table.xlsx  --to nl --provider gemini                # GEMINI_API_KEY
   lingoffice notes.docx  --to en --provider ollama --model qwen2.5:7b      # offline, local Ollama, no key
+  lingoffice report.docx --to fr --provider nebius                  # Nebius Token Factory, key in NEBIUS_API_KEY
   lingoffice notes.docx  --to en --provider openai-compatible --base-url https://openrouter.ai/api/v1 --model ...
   lingoffice report.docx --to fr --dry-run                        # characters, requests and estimated cost, no call
 """
@@ -23,15 +24,19 @@ def _out_path(src, to):
 
 def build_parser():
     ap = argparse.ArgumentParser(prog='lingoffice', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('input', help='.docx, .pptx or .xlsx file')
-    ap.add_argument('--to', required=True, help='target language: ISO code (fr, de, nl, en-gb...) or a name')
+    ap.add_argument('input', nargs='?', help='.docx, .pptx or .xlsx file')
+    ap.add_argument('--to', help='target language: ISO code (fr, de, nl, en-gb...) or a name')
     ap.add_argument('--from', dest='source', default='auto', help='source language (default: auto-detect)')
     ap.add_argument('--provider', default='openai', choices=list(providers.PROVIDERS))
     ap.add_argument('--model', help='model name (default: openai gpt-6.1-terra, anthropic claude-haiku-5-5, '
                                     'gemini gemini-3.5-flash-lite)')
     ap.add_argument('--base-url', help='API base URL (required for openai-compatible, e.g. OpenRouter, Ollama)')
+    ap.add_argument('--region', help='nebius only: send requests to that region\'s URL, e.g. eu-north1 '
+                                     '(public endpoints don\'t guarantee a region; see the README)')
+    ap.add_argument('--list-models', action='store_true', help='print the models the provider serves and exit '
+                                                               '(OpenAI-compatible providers: openai, nebius, ollama...)')
     ap.add_argument('--key-env', help='name of the environment variable holding the key (default per provider: '
-                                      'OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY)')
+                                      'OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, NEBIUS_API_KEY)')
     ap.add_argument('--json-mode', choices=['on', 'off'], help='ask for a JSON answer (default: on for openai, off otherwise)')
     ap.add_argument('--out', help='output file (default: input name + .<lang>)')
     ap.add_argument('--glossary', help='text file, one "term=translation" per line ("term=" keeps the term as is)')
@@ -47,7 +52,12 @@ def build_parser():
 
 
 def main(argv=None, transport=None):
-    a = build_parser().parse_args(argv)
+    ap = build_parser()
+    a = ap.parse_args(argv)
+    if not a.list_models and (not a.input or not a.to):
+        ap.error('the input file and --to are required (or use --list-models)')
+    if a.region and a.provider != 'nebius':
+        ap.error('--region only applies to --provider nebius')
     say = (lambda *x: None) if a.quiet else (lambda *x: print(*x, file=sys.stderr))
     try:
         glossary = engine.load_glossary(a.glossary) if a.glossary else []
@@ -69,8 +79,16 @@ def main(argv=None, transport=None):
                     json.dump(info, f, indent=1)
             return 0
         jm = None if a.json_mode is None else a.json_mode == 'on'
+        extra = {'region': a.region} if a.provider == 'nebius' else {}
         prov = providers.make(a.provider, model=a.model, base_url=a.base_url, key_env=a.key_env,
-                              transport=transport, json_mode=jm, min_interval=a.min_interval, timeout=a.timeout)
+                              transport=transport, json_mode=jm, min_interval=a.min_interval, timeout=a.timeout,
+                              **extra)
+        if a.list_models:
+            if not hasattr(prov, 'list_models'):
+                raise ValueError(f'--list-models works with OpenAI-compatible providers, not {a.provider}')
+            for m in prov.list_models():
+                print(m)
+            return 0
         if transport is None and a.provider not in ('openai-compatible', 'ollama'):
             prov.key()  # fail early, before reading the whole file
         prov.on_retry = lambda n, wait, err: say(f'  retry {n} in {wait:.0f}s ({str(err)[:120]})')

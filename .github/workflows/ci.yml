@@ -29,3 +29,9 @@ jobs:
       - name: Layout-check demo (real LibreOffice render, scripted models)
         if: matrix.python == '3.14'
         run: python demo/run_demo.py
+      - name: Benchmark with --check-layout (fake models, real LibreOffice render)
+        if: matrix.python == '3.14'
+        run: |
+          python tools/bench_nebius.py --fake --check-layout --models fake/a --pairs en-de --limit 3 --outdir /tmp/bench-layout
+          grep -q '## Layout check' /tmp/bench-layout/BENCHMARK.md
+          ! grep -q 'placeholder pages' /tmp/bench-layout/BENCHMARK.md

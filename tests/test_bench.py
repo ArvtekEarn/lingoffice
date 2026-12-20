@@ -137,7 +137,7 @@ class Table(unittest.TestCase):
         self.assertIn('Sample only', bench.write_table([row(mode='fake')]))
 
 
-class FullRun(unittest.TestCase):
+class BenchCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='lingoffice-bench-')
         os.environ['NEBIUS_API_KEY'] = KEY
@@ -152,6 +152,8 @@ class FullRun(unittest.TestCase):
             rc = bench.main(list(argv) + ['--outdir', self.tmp], transport=transport)
         return rc, out.getvalue(), err.getvalue()
 
+
+class FullRun(BenchCase):
     def test_fake_run_writes_jsonl_table_and_files(self):
         rc, out, err = self.run_bench('--fake', '--pairs', 'en-de,fr-en,it-en', '--limit', '1')
         self.assertEqual(rc, 0, err)
@@ -220,6 +222,76 @@ class FullRun(unittest.TestCase):
         rows = bench.read_jsonl(os.path.join(self.tmp, 'runs.jsonl'))
         self.assertIn('model not found', rows[0]['error'])
         self.assertIn('1 failed', read(os.path.join(self.tmp, 'BENCHMARK.md')))
+
+
+class LayoutMetric(BenchCase):
+    """--check-layout in the benchmark: offline, placeholder pages when LibreOffice is missing (forced here)."""
+
+    def run_layout(self, *argv, transport=None):
+        orig = bench.make_renderer
+        bench.make_renderer = lambda a: (bench.PlaceholderRenderer(), 'placeholder')
+        try:
+            return self.run_bench(*argv, transport=transport)
+        finally:
+            bench.make_renderer = orig
+
+    def test_fake_check_layout_counts_before_after(self):
+        rc, out, err = self.run_layout('--fake', '--check-layout', '--models', 'a/m', '--pairs', 'en-de',
+                                       '--limit', '4')
+        self.assertEqual(rc, 0, err)
+        rows = {r['file']: r for r in bench.read_jsonl(os.path.join(self.tmp, 'runs.jsonl'))}
+        self.assertEqual(rows['synthetic.xlsx']['layout_skipped'], 'no fixed pages (Excel)')
+        for name in ('synthetic.docx', 'synthetic.pptx'):
+            r = rows[name]
+            self.assertGreater(r['layout_before']['overflow'], 0, name)
+            self.assertEqual(r['layout_after']['total'], 0, name)
+            self.assertGreater(r['layout_boxes_rewritten'], 0, name)
+            self.assertEqual(r['layout_render'], 'placeholder')
+            self.assertTrue(os.path.exists(os.path.join(self.tmp, r['output']) + '.layout.json'))
+        table = read(os.path.join(self.tmp, 'BENCHMARK.md'))
+        self.assertIn('## Layout check', table)
+        self.assertIn('placeholder pages', table)
+        self.assertIn('layout 1 → 0', table)
+
+    def test_without_flag_no_layout_fields(self):
+        rc, _, err = self.run_bench('--fake', '--models', 'a/m', '--pairs', 'fr-en')
+        self.assertEqual(rc, 0, err)
+        r = bench.read_jsonl(os.path.join(self.tmp, 'runs.jsonl'))[0]
+        self.assertFalse([k for k in r if k.startswith('layout')])
+        self.assertNotIn('## Layout check', read(os.path.join(self.tmp, 'BENCHMARK.md')))
+
+    def test_vision_model_not_served(self):
+        rc, _, err = self.run_layout('--check-layout', '--models', 'a', '--pairs', 'fr-en',
+                                     transport=bench.BenchFake(['a']))
+        self.assertEqual(rc, 2)
+        self.assertIn('vision model', err)
+
+    def test_real_mode_key_not_written_by_layout_check(self):
+        t = bench.BenchFake(['a', 'v/vl'])
+        rc, out, err = self.run_layout('--check-layout', '--layout-model', 'v/vl', '--models', 'a',
+                                       '--pairs', 'en-de', '--limit', '3', transport=t)
+        self.assertEqual(rc, 0, err)
+        self.assertGreater(t.vision_calls, 0)
+        self.assertTrue(all(c[1].get('Authorization') == 'Bearer ' + KEY for c in t.calls))
+        for dirpath, _d, names in os.walk(self.tmp):
+            for n in names:
+                p = os.path.join(dirpath, n)
+                data = read(p, 'rb')
+                if n.endswith(('.docx', '.pptx', '.xlsx')):
+                    with zipfile.ZipFile(p) as z:
+                        data = b''.join(z.read(x) for x in z.namelist())
+                self.assertNotIn(KEY.encode(), data, p)
+
+    def test_layout_failure_is_recorded_not_fatal(self):
+        class BadVision(bench.BenchFake):
+            def _vision(self, user):
+                raise bench.providers.ProviderError('HTTP 400: model does not accept images')
+        rc, _, err = self.run_layout('--check-layout', '--layout-model', 'v', '--models', 'a', '--pairs', 'en-de',
+                                     '--limit', '2', transport=BadVision(['a', 'v']))
+        self.assertEqual(rc, 0, err)
+        rows = bench.read_jsonl(os.path.join(self.tmp, 'runs.jsonl'))
+        self.assertTrue(any('does not accept images' in r.get('layout_error', '') for r in rows))
+        self.assertIn('layout check failed', read(os.path.join(self.tmp, 'BENCHMARK.md')))
 
 
 if __name__ == '__main__':

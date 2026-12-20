@@ -5,6 +5,7 @@
   python tools/bench_nebius.py --list-models                   # what the endpoint serves, then exit
   python tools/bench_nebius.py --models Qwen/Qwen3-30B-A3B-Instruct-2507 --pairs en-de,fr-en --limit 1
   python tools/bench_nebius.py --table-only bench-out/runs.jsonl --table BENCHMARK.md   # rebuild the table
+  python tools/bench_nebius.py --fake --check-layout --pairs en-de --limit 3   # + layout issues before/after
 
 Before running, the endpoint's model list is read (GET /models) and requested models it does not serve are skipped.
 For each run (one model, one pair, one file) it measures:
@@ -15,6 +16,11 @@ For each run (one model, one pair, one file) it measures:
   - tokens in/out from the API's usage field, request count, wall time
   - estimated cost per page (1 page = 1,500 source characters) from tools/nebius_prices.json, which you fill from
     the Token Factory price list; an empty price gives "n/a"
+With --check-layout, every .pptx/.docx run is then checked by lingoffice's layout check (lingoffice/layout.py:
+LibreOffice render, vision model, rewrite of the flagged boxes, re-check) and the row gets the layout issues before
+and after the repair, the boxes rewritten, and <output>.layout.json. In --fake mode the vision model is scripted
+(it flags the longest text box of each page as overflowing) and, if LibreOffice is not installed, blank placeholder
+pages stand in for the render, so it still runs offline with nothing installed.
 Writes <outdir>/runs.jsonl (one JSON line per run, appended), the translated files in <outdir>/files/, and the
 Markdown table (default <outdir>/BENCHMARK.md). The key is read from NEBIUS_API_KEY by the provider and is never
 written to any file or printed.
@@ -194,20 +200,105 @@ def resolve_files(lang, limit=0, download=True):
 
 
 class BenchFake(fake.FakeTransport):
-    """Fake backend that serves the requested model names on GET /models (plus one more)."""
+    """Fake backend that serves the requested model names on GET /models. For --check-layout it also plays the
+    vision model (first check: the longest text box of each page overflows; later checks: no issue) and answers the
+    "shorten to N characters" requests by cutting at a word boundary. Set layout_target to the translated file
+    before each layout check."""
 
     def __init__(self, served, **kw):
         super().__init__(**kw)
         self.served = list(served)
+        self.layout_target = None
+        self.check = -1
+        self.vision_calls = 0
+
+    def start_layout(self, path):
+        self.layout_target, self.check = path, -1
+
+    def _vision(self, user):
+        page = int(re.search(r'Page (\d+)', user[0]['text']).group(1))
+        if page == 1:
+            self.check += 1
+        self.vision_calls += 1
+        issues = []
+        if self.check == 0 and self.layout_target:
+            from lingoffice import layout
+            d = document.Document(self.layout_target)
+            try:
+                boxes = [b for b in layout.boxes_of(d) if b.page in (page, None) and (b.page or page == 1)]
+                if boxes:
+                    words = max(boxes, key=lambda b: b.plain_len()).text().split()
+                    if len(words) >= 3:
+                        issues.append({'page': page, 'kind': 'overflow', 'text_snippet': ' '.join(words[:6])})
+            finally:
+                d.close()
+        return json.dumps({'issues': issues})
 
     def __call__(self, url, headers, body):
         if body is None:
             self.calls.append((url, dict(headers), body))
             return {'object': 'list', 'data': [{'id': m, 'object': 'model'} for m in self.served]}
+        msgs = body.get('messages') or []
+        if len(msgs) == 2 and isinstance(msgs[1].get('content'), list):  # page images: vision request
+            self.calls.append((url, dict(headers), body))
+            return {'choices': [{'message': {'content': self._vision(msgs[1]['content'])}}],
+                    'usage': {'prompt_tokens': 1000, 'completion_tokens': 30}}
+        if len(msgs) == 2 and 'Limits:' in str(msgs[0].get('content')):  # shorten request from the layout check
+            self.calls.append((url, dict(headers), body))
+            limits = {m.group(1): int(m.group(2))
+                      for m in re.finditer(r'- "(\w+)": at most (\d+) characters', msgs[0]['content'])}
+            items = json.loads(msgs[1]['content'])
+            text = json.dumps({k: fake.fake_shorten(v, limits.get(k, len(v))) for k, v in items.items()},
+                              ensure_ascii=False)
+            return {'choices': [{'message': {'content': text}}],
+                    'usage': {'prompt_tokens': len(msgs[1]['content']) // 4, 'completion_tokens': len(text) // 4}}
         return super().__call__(url, headers, body)
 
 
+PNG_1PX = (b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00'
+           b'\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00'
+           b'\x00IEND\xaeB`\x82')
+
+
+class PlaceholderRenderer:
+    """--fake without LibreOffice: one blank PNG per slide (.pptx) or a single page (.docx)."""
+    name = 'placeholder'
+
+    def __init__(self):
+        self.renders = 0
+
+    def render(self, path, workdir):
+        from lingoffice import layout
+        self.renders += 1
+        n = 1
+        if path.lower().endswith('.pptx'):
+            with zipfile.ZipFile(path) as z:
+                n = max(1, len(layout.slide_order(z)))
+        out = []
+        for i in range(n):
+            p = os.path.join(workdir, f'placeholder{self.renders}-{i + 1}.png')
+            with open(p, 'wb') as f:
+                f.write(PNG_1PX)
+            out.append(p)
+        return out
+
+
+def make_renderer(a):
+    """(renderer, name) for --check-layout: LibreOffice; in --fake mode placeholder pages if it is missing."""
+    from lingoffice import layout
+    try:
+        return layout.Renderer(dpi=a.layout_dpi), 'libreoffice'
+    except layout.LayoutError:
+        if not a.fake:
+            raise
+        return PlaceholderRenderer(), 'placeholder'
+
+
+LAYOUT_KINDS = ('total', 'overflow', 'cut', 'untranslated', 'other')
+
+
 def make_provider(model, a, transport):
+    """Token Factory provider (also used for the vision model of --check-layout)."""
     kw = {'model': model, 'transport': transport, 'sleep': (lambda s: None) if a.fake else time.sleep,
           'min_interval': a.min_interval, 'timeout': a.timeout}
     if a.fake:
@@ -223,7 +314,28 @@ def slug(s):
     return re.sub(r'[^A-Za-z0-9._-]+', '_', s)
 
 
-def run_one(model, src_lang, dst_lang, path, a, transport, prices):
+def layout_metrics(path, dst, src_lang, dst_lang, text_provider, a, transport, renderer):
+    """Run lingoffice's layout check on dst (repairs it in place). Returns the row fields; writes dst.layout.json."""
+    from lingoffice import layout
+    if hasattr(transport, 'start_layout'):
+        transport.start_layout(dst)
+    vl = make_provider(a.layout_model, a, transport)
+    t0 = time.time()
+    keep = dst_lang.split('-')[0] not in core.NO_SPACE_LANGS
+    rep = layout.check_layout(path, dst, dst_lang, text_provider, vl, src_lang, a.layout_rounds, renderer[0],
+                              keep_spaces=keep)
+    with open(dst + '.layout.json', 'w', encoding='utf-8') as f:
+        json.dump(rep, f, indent=1, ensure_ascii=False)
+    return {'layout_render': renderer[1], 'layout_model': a.layout_model,
+            'layout_before': {k: rep['before'][k] for k in LAYOUT_KINDS},
+            'layout_after': {k: rep['after'][k] for k in LAYOUT_KINDS},
+            'layout_rounds': rep['rounds_run'],
+            'layout_boxes_rewritten': sum(1 for x in rep['rewrites'] if x['paragraphs_changed']),
+            'layout_unmapped': len(rep['unmapped']), 'layout_unreadable': rep['unreadable_replies'],
+            'layout_seconds': round(time.time() - t0, 1)}
+
+
+def run_one(model, src_lang, dst_lang, path, a, transport, prices, renderer=None):
     base, ext = os.path.splitext(os.path.basename(path))
     out_dir = os.path.join(a.outdir, 'files', slug(model), f'{src_lang}-{dst_lang}')
     os.makedirs(out_dir, exist_ok=True)
@@ -249,6 +361,14 @@ def run_one(model, src_lang, dst_lang, path, a, transport, prices):
     row.update(text_metrics(path, dst, src_lang, dst_lang))
     cpp = cost_per_page(row['tokens_in'], row['tokens_out'], row['chars'], prices.get(model))
     row['usd_per_page'] = None if cpp is None else round(cpp, 6)
+    if renderer is not None:
+        if ext.lower() not in ('.pptx', '.docx'):
+            row['layout_skipped'] = 'no fixed pages (Excel)'
+        else:
+            try:
+                row.update(layout_metrics(path, dst, src_lang, dst_lang, p, a, transport, renderer))
+            except (providers.ProviderError, ValueError, OSError) as e:  # LayoutError is a ValueError
+                row['layout_error'] = str(e)[:300]
     return row
 
 
@@ -323,6 +443,27 @@ def write_table(rows, path=None, title='lingoffice on Nebius Token Factory: benc
     L += ['## By model', ''] + table(grouped(lambda r: (f'`{r["model"]}`',)), ['Model']) + ['']
     L += ['## By model and language pair', '']
     L += table(grouped(lambda r: (f'`{r["model"]}`', r['pair'].upper().replace('-', '→'))), ['Model', 'Pair']) + ['']
+    checked = [r for r in rows if 'layout_before' in r]
+    if checked or any('layout_error' in r for r in rows):
+        L += ['## Layout check (`--check-layout`)', '',
+              'Issues the vision model found on the rendered pages, before and after lingoffice rewrote the flagged '
+              'boxes (overflow / cut / untranslated / other). Only .pptx and .docx runs are checked.', '']
+        if any(r.get('layout_render') == 'placeholder' for r in checked):
+            L += ['> Rendered with blank placeholder pages (LibreOffice not installed): the issue counts come from '
+                  'the scripted fake vision model only.', '']
+        L += ['| Model | Files checked | Issues before | Issues after | Overflow before → after | Boxes rewritten '
+              '| Check failed |', '|' + '---|' * 7]
+        groups = collections.OrderedDict()
+        for r in rows:
+            if 'layout_before' in r or 'layout_error' in r:
+                groups.setdefault(r['model'], []).append(r)
+        for model, rs in groups.items():
+            ok = [r for r in rs if 'layout_before' in r]
+            tot = lambda side, k: sum(r[side][k] for r in ok)  # noqa: E731
+            L.append(f'| `{model}` | {len(ok)} | {tot("layout_before", "total")} | {tot("layout_after", "total")} | '
+                     f'{tot("layout_before", "overflow")} → {tot("layout_after", "overflow")} | '
+                     f'{sum(r["layout_boxes_rewritten"] for r in ok)} | {len(rs) - len(ok)} |')
+        L.append('')
     L += ['## Every run', '', '| Model | Pair | File | Paragraphs | Formatting kept | Untranslated | XML nodes changed '
           '| Tokens in / out | Time (s) | Cost/page (USD) | Note |', '|' + '---|' * 11]
     for r in rows:
@@ -334,7 +475,8 @@ def write_table(rows, path=None, title='lingoffice on Nebius Token Factory: benc
         kept = 'n/a' if r.get('formatting_kept_pct') is None else f'{r["formatting_kept_pct"]:.1f} %'
         L.append(f'| `{r["model"]}` | {pair} | {r["file"]} | {r["translatable"]} | {kept} | '
                  f'{r["untranslated"]} + {r["looks_untranslated"]} | {r["structure_nodes_changed"]} | '
-                 f'{r["tokens_in"]:,} / {r["tokens_out"]:,} | {r["wall_seconds"]:.1f} | {_money(r.get("usd_per_page"))} | |')
+                 f'{r["tokens_in"]:,} / {r["tokens_out"]:,} | {r["wall_seconds"]:.1f} | {_money(r.get("usd_per_page"))} | '
+                 f'{_layout_note(r)} |')
     L += ['', 'Test files: openly licensed EU public-sector documents, see `tests/fixtures/SOURCES.md`. '
           'Raw runs: `runs.jsonl` (one JSON object per run). Script: `tools/bench_nebius.py`.', '']
     text = '\n'.join(L)
@@ -342,6 +484,14 @@ def write_table(rows, path=None, title='lingoffice on Nebius Token Factory: benc
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
     return text
+
+
+def _layout_note(r):
+    if 'layout_before' in r:
+        return f'layout {r["layout_before"]["total"]} → {r["layout_after"]["total"]}'
+    if 'layout_error' in r:
+        return 'layout check failed: ' + r['layout_error'][:80].replace('|', '/')
+    return ''
 
 
 def read_jsonl(path):
@@ -369,6 +519,12 @@ def build_parser():
     ap.add_argument('--fake', action='store_true', help='offline fake backend, no key, no network')
     ap.add_argument('--fake-break-rate', type=float, default=0.15,
                     help='--fake only: how often the fake model damages formatting markers')
+    lg = ap.add_argument_group('layout check (.pptx, .docx; LibreOffice + poppler, optional in --fake mode)')
+    lg.add_argument('--check-layout', action='store_true',
+                    help='after each .pptx/.docx run, count layout issues before/after lingoffice\'s repair')
+    lg.add_argument('--layout-model', default=None, help='vision model (default: lingoffice\'s Nemotron VL default)')
+    lg.add_argument('--layout-rounds', type=int, default=2, choices=[0, 1, 2], help='repair rounds (0 = count only)')
+    lg.add_argument('--layout-dpi', type=int, default=80)
     ap.add_argument('--table-only', metavar='RUNS_JSONL', help='only rebuild the table from an existing runs.jsonl')
     return ap
 
@@ -386,8 +542,20 @@ def main(argv=None, transport=None):
     except ValueError as e:
         print(f'bench_nebius: {e}', file=sys.stderr)
         return 2
+    renderer = None
+    if a.check_layout:
+        from lingoffice import layout
+        a.layout_model = a.layout_model or layout.DEFAULT_VL_MODEL
+        try:
+            renderer = make_renderer(a)
+        except layout.LayoutError as e:
+            print(f'bench_nebius: {e}', file=sys.stderr)
+            return 2
+        if renderer[1] == 'placeholder':
+            print('LibreOffice not found: --fake layout check uses blank placeholder pages', file=sys.stderr)
+    served_extra = [a.layout_model] if a.check_layout else []
     if transport is None and a.fake:
-        transport = BenchFake(models)
+        transport = BenchFake(models + served_extra)
 
     try:
         served = set(make_provider(models[0], a, transport).list_models())
@@ -405,6 +573,10 @@ def main(argv=None, transport=None):
     if not models:
         print('bench_nebius: none of the requested models is served; nothing to do', file=sys.stderr)
         return 2
+    if a.check_layout and a.layout_model not in served:
+        print(f'bench_nebius: the vision model {a.layout_model} is not served (see --list-models); pick another '
+              f'with --layout-model or run without --check-layout', file=sys.stderr)
+        return 2
 
     prices = load_prices(a.prices)
     os.makedirs(a.outdir, exist_ok=True)
@@ -415,11 +587,11 @@ def main(argv=None, transport=None):
         for mi, model in enumerate(models):
             t = transport
             if a.fake:  # a different fake "model" each time so the sample table is not flat
-                t = BenchFake(models, break_rate=a.fake_break_rate * (mi + 1) / len(models), seed=mi + 1)
+                t = BenchFake(models + served_extra, break_rate=a.fake_break_rate * (mi + 1) / len(models), seed=mi + 1)
             for src, dst in pairs:
                 for f in files[src]:
                     print(f'{model} {src}->{dst} {os.path.basename(f)} ...', file=sys.stderr)
-                    row = run_one(model, src, dst, f, a, t, prices)
+                    row = run_one(model, src, dst, f, a, t, prices, renderer)
                     if 'error' in row:
                         print(f'  failed: {row["error"]}', file=sys.stderr)
                     rows.append(row)
@@ -428,7 +600,9 @@ def main(argv=None, transport=None):
     table = a.table or os.path.join(a.outdir, 'BENCHMARK.md')
     write_table(rows, table)
     errors = sum('error' in r for r in rows)
-    print(f'{len(rows)} runs ({errors} failed), {len(skipped)} models skipped. Raw: {jsonl}  Table: {table}')
+    lerr = sum('layout_error' in r for r in rows)
+    note = f', {lerr} layout checks failed' if lerr else ''
+    print(f'{len(rows)} runs ({errors} failed{note}), {len(skipped)} models skipped. Raw: {jsonl}  Table: {table}')
     return 1 if errors else 0
 
 
